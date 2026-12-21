@@ -1,0 +1,17 @@
+# Базовое описание приложения. docker-compose.yml наследует его через extends,
+# чтобы реплики и воркер не дублировали один и тот же блок настроек.
+services:
+  app:
+    build: .
+    image: shelter-app:lab2
+    environment:
+      DATABASE_URL: postgresql+psycopg2://${PG_USER}:${PG_PASSWORD}@postgres:5432/${PG_DB}
+      S3_URL: http://minio:9000
+      S3_PUBLIC_URL: http://localhost:9000
+      S3_KEY: ${MINIO_USER}
+      S3_SECRET: ${MINIO_PASSWORD}
+      S3_BUCKET: ${S3_BUCKET}
+      REDIS_URL: redis://redis:6379/0
+      EVENTS_STREAM: shelter:events
+      EVENTS_GROUP: card-makers
+    restart: unless-stopped
