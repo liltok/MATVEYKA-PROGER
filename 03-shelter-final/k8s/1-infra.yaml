@@ -1,0 +1,123 @@
+# Инфраструктура: PostgreSQL, MinIO, Redis. Применять: kubectl apply -f k8s/
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: shelter
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: shelter-credentials
+  namespace: shelter
+type: Opaque
+# Учебные значения. Base64 в Secret — это кодирование, а не шифрование;
+# в реальном кластере секрет создают командой и не хранят в Git:
+#   kubectl -n shelter create secret generic shelter-credentials --from-env-file=.env
+stringData:
+  PG_USER: shelter
+  PG_PASSWORD: shelter-dev-password
+  MINIO_USER: shelter-admin
+  MINIO_PASSWORD: shelter-minio-password
+  REDIS_PASSWORD: shelter-redis-password
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: postgres-data, namespace: shelter}
+spec:
+  accessModes: [ReadWriteOnce]
+  resources: {requests: {storage: 1Gi}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: postgres, namespace: shelter}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: postgres}}
+  template:
+    metadata: {labels: {app: postgres}}
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:16-alpine
+          env:
+            - {name: POSTGRES_DB, value: shelter}
+            - {name: POSTGRES_USER, valueFrom: {secretKeyRef: {name: shelter-credentials, key: PG_USER}}}
+            - {name: POSTGRES_PASSWORD, valueFrom: {secretKeyRef: {name: shelter-credentials, key: PG_PASSWORD}}}
+            - {name: PGDATA, value: /var/lib/postgresql/data/db}
+          readinessProbe:
+            exec: {command: ["pg_isready", "-U", "shelter", "-d", "shelter"]}
+            periodSeconds: 5
+          volumeMounts: [{name: data, mountPath: /var/lib/postgresql/data}]
+      volumes:
+        - {name: data, persistentVolumeClaim: {claimName: postgres-data}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: postgres, namespace: shelter}
+spec:
+  selector: {app: postgres}
+  ports: [{port: 5432}]
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: minio-data, namespace: shelter}
+spec:
+  accessModes: [ReadWriteOnce]
+  resources: {requests: {storage: 2Gi}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: minio, namespace: shelter}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: minio}}
+  template:
+    metadata: {labels: {app: minio}}
+    spec:
+      containers:
+        - name: minio
+          image: minio/minio:latest
+          args: [server, /data, --console-address, ":9001"]
+          env:
+            - {name: MINIO_ROOT_USER, valueFrom: {secretKeyRef: {name: shelter-credentials, key: MINIO_USER}}}
+            - {name: MINIO_ROOT_PASSWORD, valueFrom: {secretKeyRef: {name: shelter-credentials, key: MINIO_PASSWORD}}}
+          readinessProbe:
+            httpGet: {path: /minio/health/ready, port: 9000}
+          volumeMounts: [{name: data, mountPath: /data}]
+      volumes:
+        - {name: data, persistentVolumeClaim: {claimName: minio-data}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: minio, namespace: shelter}
+spec:
+  selector: {app: minio}
+  ports: [{name: s3, port: 9000}, {name: console, port: 9001}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: redis, namespace: shelter}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: redis}}
+  template:
+    metadata: {labels: {app: redis}}
+    spec:
+      containers:
+        - name: redis
+          image: redis:7-alpine
+          command: ["sh", "-c", "exec redis-server --appendonly yes --requirepass \"$REDIS_PASSWORD\""]
+          env:
+            - {name: REDIS_PASSWORD, valueFrom: {secretKeyRef: {name: shelter-credentials, key: REDIS_PASSWORD}}}
+            - {name: REDISCLI_AUTH, valueFrom: {secretKeyRef: {name: shelter-credentials, key: REDIS_PASSWORD}}}
+          readinessProbe:
+            exec: {command: ["redis-cli", "ping"]}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: redis, namespace: shelter}
+spec:
+  selector: {app: redis}
+  ports: [{port: 6379}]

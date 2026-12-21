@@ -1,0 +1,7 @@
+flask==3.1.0
+gunicorn==23.0.0
+SQLAlchemy==2.0.36
+psycopg2-binary==2.9.10
+boto3==1.35.90
+redis==5.2.1
+structlog==24.4.0

@@ -1,0 +1,24 @@
+# Общий шаблон приложения (подключается в docker-compose.yml через extends)
+services:
+  app:
+    build: .
+    image: shelter-app:${APP_TAG:-dev}
+    environment:
+      DATABASE_URL: postgresql+psycopg2://${PG_USER}:${PG_PASSWORD}@postgres:5432/${PG_DB}
+      S3_URL: http://minio:9000
+      S3_PUBLIC_URL: http://localhost:${GATEWAY_PORT}   # фото отдаются через тот же nginx
+      S3_KEY: ${MINIO_USER}
+      S3_SECRET: ${MINIO_PASSWORD}
+      S3_BUCKET: ${S3_BUCKET}
+      REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379/0
+      REDIS_PASSWORD: ${REDIS_PASSWORD}
+      PG_PASSWORD: ${PG_PASSWORD}
+    # --- ограничения безопасности ---
+    user: "2000:2000"
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 200
+    mem_limit: 256m
+    restart: unless-stopped

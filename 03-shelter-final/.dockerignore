@@ -1,0 +1,10 @@
+**/__pycache__
+.pytest_cache
+.env
+.git
+.github
+tests/
+k8s/
+nginx/
+scripts/
+*.md

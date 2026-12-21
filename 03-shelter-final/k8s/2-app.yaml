@@ -1,0 +1,130 @@
+# Приложение: веб (Deployment + Service NodePort + HPA) и воркер карточек
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: shelter-config, namespace: shelter}
+data:
+  S3_URL: http://minio:9000
+  S3_PUBLIC_URL: http://localhost:9000     # фото: kubectl -n shelter port-forward svc/minio 9000:9000
+  S3_BUCKET: shelter-media
+  EVENTS_STREAM: shelter:events
+  EVENTS_GROUP: card-makers
+  WEB_WORKERS: "2"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: shelter-web, namespace: shelter}
+spec:
+  replicas: 2                       # вместо web-1 и web-2 из Compose
+  selector: {matchLabels: {app: shelter-web}}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: {maxSurge: 1, maxUnavailable: 0}
+  template:
+    metadata: {labels: {app: shelter-web}}
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 2000
+        runAsGroup: 2000
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: web
+          image: shelter-app:dev
+          imagePullPolicy: IfNotPresent
+          ports: [{name: http, containerPort: 8000}]
+          envFrom:
+            - configMapRef: {name: shelter-config}
+          env:
+            - name: NODE_NAME
+              valueFrom: {fieldRef: {fieldPath: metadata.name}}
+            - {name: PG_PASSWORD, valueFrom: {secretKeyRef: {name: shelter-credentials, key: PG_PASSWORD}}}
+            - {name: S3_KEY, valueFrom: {secretKeyRef: {name: shelter-credentials, key: MINIO_USER}}}
+            - {name: S3_SECRET, valueFrom: {secretKeyRef: {name: shelter-credentials, key: MINIO_PASSWORD}}}
+            - {name: REDIS_PASSWORD, valueFrom: {secretKeyRef: {name: shelter-credentials, key: REDIS_PASSWORD}}}
+            # $(VAR) — подстановка Kubernetes из переменных, объявленных выше
+            - {name: DATABASE_URL, value: "postgresql+psycopg2://shelter:$(PG_PASSWORD)@postgres:5432/shelter"}
+            - {name: REDIS_URL, value: "redis://:$(REDIS_PASSWORD)@redis:6379/0"}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          readinessProbe:
+            httpGet: {path: /healthcheck/ready, port: http}
+            periodSeconds: 10
+            timeoutSeconds: 5
+          livenessProbe:
+            httpGet: {path: /healthcheck/live, port: http}
+            initialDelaySeconds: 30
+            periodSeconds: 20
+          resources:
+            requests: {cpu: 100m, memory: 128Mi}
+            limits: {cpu: 500m, memory: 256Mi}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+            - {name: shm, mountPath: /dev/shm}
+      volumes:
+        - {name: tmp, emptyDir: {}}
+        - {name: shm, emptyDir: {medium: Memory, sizeLimit: 64Mi}}
+---
+# NodePort: сервис доступен на порту 30084 любого узла (в kind нужен extraPortMappings,
+# в minikube — `minikube service -n shelter shelter-web --url`)
+apiVersion: v1
+kind: Service
+metadata: {name: shelter-web, namespace: shelter}
+spec:
+  type: NodePort
+  selector: {app: shelter-web}
+  ports:
+    - {name: http, port: 80, targetPort: http, nodePort: 30084}
+---
+# Автомасштабирование по CPU: от 2 до 5 реплик (нужен metrics-server)
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata: {name: shelter-web, namespace: shelter}
+spec:
+  scaleTargetRef: {apiVersion: apps/v1, kind: Deployment, name: shelter-web}
+  minReplicas: 2
+  maxReplicas: 5
+  metrics:
+    - type: Resource
+      resource: {name: cpu, target: {type: Utilization, averageUtilization: 70}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: card-worker, namespace: shelter}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: card-worker}}
+  template:
+    metadata: {labels: {app: card-worker}}
+    spec:
+      terminationGracePeriodSeconds: 15
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 2000
+        runAsGroup: 2000
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: worker
+          image: shelter-app:dev
+          imagePullPolicy: IfNotPresent
+          command: ["python", "-m", "shelter.worker"]
+          envFrom:
+            - configMapRef: {name: shelter-config}
+          env:
+            - name: NODE_NAME
+              valueFrom: {fieldRef: {fieldPath: metadata.name}}
+            - {name: PG_PASSWORD, valueFrom: {secretKeyRef: {name: shelter-credentials, key: PG_PASSWORD}}}
+            - {name: S3_KEY, valueFrom: {secretKeyRef: {name: shelter-credentials, key: MINIO_USER}}}
+            - {name: S3_SECRET, valueFrom: {secretKeyRef: {name: shelter-credentials, key: MINIO_PASSWORD}}}
+            - {name: REDIS_PASSWORD, valueFrom: {secretKeyRef: {name: shelter-credentials, key: REDIS_PASSWORD}}}
+            # $(VAR) — подстановка Kubernetes из переменных, объявленных выше
+            - {name: DATABASE_URL, value: "postgresql+psycopg2://shelter:$(PG_PASSWORD)@postgres:5432/shelter"}
+            - {name: REDIS_URL, value: "redis://:$(REDIS_PASSWORD)@redis:6379/0"}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          resources:
+            requests: {cpu: 50m, memory: 96Mi}
+            limits: {memory: 192Mi}
